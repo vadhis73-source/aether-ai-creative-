@@ -1,0 +1,1415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Aether AI Creative Studio — E-Commerce Platform</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { font-family: 'Inter', sans-serif; -webkit-tap-highlight-color: transparent; }
+    body { background-color: #f8fafc; color: #0f172a; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    /* Print Styles for Invoice */
+    @media print {
+      body * { visibility: hidden; }
+      #printable-invoice, #printable-invoice * { visibility: visible; }
+      #printable-invoice {
+        position: fixed;
+        left: 0;
+        top: 0;
+        width: 100%;
+        background: white !important;
+        color: black !important;
+        padding: 20px;
+        box-shadow: none !important;
+      }
+      .no-print { display: none !important; }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast" class="fixed top-4 left-1/2 -translate-x-1/2 z-[100] hidden bg-slate-900 text-white px-4 py-2.5 rounded-full shadow-xl text-sm font-medium flex items-center gap-2 transition-all">
+    <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+    <span id="toast-msg">Success</span>
+  </div>
+
+  <!-- MAIN APP CONTAINER -->
+  <div id="app" class="flex-1 flex flex-col"></div>
+
+  <script>
+    // ==========================================
+    // 1. REAL-TIME IST DATE & SUBSCRIPTION LOGIC
+    // ==========================================
+    function getISTDateTime(dateObj = new Date()) {
+      return new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      }).format(dateObj);
+    }
+
+    function getISTDateOnly(dateObj = new Date()) {
+      return new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+      }).format(dateObj);
+    }
+
+    // Exact Day Calculation (₹200 = Strictly 30 Days)
+    const PLANS = [
+      { id: 'p1', price: 200, days: 30, label: '₹200 — 30 Days (1 Month)' },
+      { id: 'p3', price: 500, days: 90, label: '₹500 — 90 Days (3 Months)' },
+      { id: 'p6', price: 800, days: 180, label: '₹800 — 180 Days (6 Months)' },
+      { id: 'p10', price: 1000, days: 300, label: '₹1,000 — 300 Days (10 Months)' },
+      { id: 'p15', price: 1500, days: 450, label: '₹1,500 — 450 Days (15 Months)' },
+      { id: 'p20', price: 2000, days: 600, label: '₹2,000 — 600 Days (20 Months)' },
+      { id: 'p25', price: 2500, days: 750, label: '₹2,500 — 750 Days (25 Months)' },
+      { id: 'p30', price: 3000, days: 900, label: '₹3,000 — 900 Days (30 Months)' }
+    ];
+
+    function calculateExpiryDate(daysToAdd, baseTimestamp = Date.now()) {
+      const ms = Number(daysToAdd) * 24 * 60 * 60 * 1000;
+      return baseTimestamp + ms;
+    }
+
+    function getRemainingDays(expiryTimestamp) {
+      const diff = expiryTimestamp - Date.now();
+      return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
+    }
+
+    // ==========================================
+    // 2. WEB AUDIO API ORDER NOTIFICATION SOUND
+    // ==========================================
+    function playOrderSound() {
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+
+        // Pleasant Double Chime (Shoopy-like Order Bell)
+        const notes = [880, 1174.66]; // A5 -> D6
+        notes.forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+          gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+          gain.gain.exponentialRampToValueAtTime(0.28, now + idx * 0.14 + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.45);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(now + idx * 0.14);
+          osc.stop(now + idx * 0.14 + 0.46);
+        });
+      } catch (e) {
+        console.log('Audio playback skipped:', e);
+      }
+    }
+
+    // ==========================================
+    // 3. STATE & PERSISTENT DATABASE (LOCAL + SYNC)
+    // ==========================================
+    const STORAGE_KEY = 'aether_saas_platform_v2';
+    const SUPER_ADMIN_PASS = 'admin123'; // Change if needed
+    const PLATFORM_WHATSAPP = '917012253516';
+
+    const defaultData = {
+      stores: [
+        {
+          id: 'aether-ai-creative-studio',
+          name: 'AETHER AI CREATIVE STUDIO',
+          ownerName: 'Muhammed Adhil',
+          email: 'ma6923887@gmail.com',
+          password: '123',
+          whatsapp: '7012253516',
+          upiId: '7012253516@upi',
+          logo: '',
+          online: true,
+          suspended: false,
+          planPrice: 200,
+          planDays: 30,
+          createdAt: Date.now(),
+          expiresAt: calculateExpiryDate(30, Date.now()),
+          shippingCharge: 0,
+          products: [
+            {
+              id: 'prod-1',
+              name: 'Custom AI Promotional Video & Poster',
+              mrp: 1499,
+              price: 999,
+              stock: 50,
+              category: 'AI Services',
+              image: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80',
+              online: true
+            }
+          ],
+          orders: []
+        }
+      ]
+    };
+
+    let db = JSON.parse(localStorage.getItem(STORAGE_KEY)) || defaultData;
+    function saveDB() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    }
+
+    // App Navigation State
+    let state = {
+      view: 'landing', // 'landing' | 'superAdmin' | 'clientAdmin' | 'storefront'
+      activeStoreId: null,
+      clientTab: 'home', // 'home' | 'orders' | 'catalogue' | 'invoice' | 'menu'
+      orderFilter: 'All',
+      cart: [],
+      searchQuery: '',
+      selectedCategory: 'All',
+      checkoutModal: false,
+      otpStep: false,
+      generatedOtp: '',
+      checkoutForm: { name: '', phone: '', address: '', payment: 'UPI' },
+      orderSuccessData: null,
+      selectedInvoice: null,
+      productModal: false,
+      editingProduct: null,
+      createStoreModal: false
+    };
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      document.getElementById('toast-msg').textContent = msg;
+      t.classList.remove('hidden');
+      setTimeout(() => t.classList.add('hidden'), 2800);
+    }
+
+    // Check URL hash for direct storefront link (#/store/slug)
+    function checkRouteFromURL() {
+      const hash = window.location.hash;
+      if (hash.startsWith('#/store/')) {
+        const slug = hash.replace('#/store/', '').trim();
+        const found = db.stores.find(s => s.id === slug);
+        if (found) {
+          state.activeStoreId = found.id;
+          state.view = 'storefront';
+        }
+      }
+    }
+    window.addEventListener('hashchange', () => {
+      checkRouteFromURL();
+      render();
+    });
+    checkRouteFromURL();
+
+    // ==========================================
+    // 4. RENDER ENGINE
+    // ==========================================
+    function render() {
+      const app = document.getElementById('app');
+      if (state.view === 'landing') {
+        app.innerHTML = renderLanding();
+      } else if (state.view === 'superAdmin') {
+        app.innerHTML = renderSuperAdmin();
+      } else if (state.view === 'clientAdmin') {
+        app.innerHTML = renderClientAdmin();
+      } else if (state.view === 'storefront') {
+        app.innerHTML = renderStorefront();
+      }
+      lucide.createIcons();
+    }
+
+    // ------------------------------------------
+    // VIEW A: LANDING PAGE
+    // ------------------------------------------
+    function renderLanding() {
+      return `
+        <div class="min-h-screen bg-slate-950 text-white flex flex-col">
+          <header class="px-5 py-4 border-b border-slate-800 flex items-center justify-between max-w-5xl mx-auto w-full">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-emerald-500 flex items-center justify-center text-slate-950 font-extrabold">
+                <i data-lucide="shopping-bag" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h1 class="font-bold text-base leading-tight">Aether AI Creative Studio</h1>
+                <p class="text-[11px] text-slate-400">E-Commerce SaaS Builder</p>
+              </div>
+            </div>
+            <button onclick="promptClientLogin()" class="text-xs bg-slate-800 hover:bg-slate-700 px-3.5 py-2 rounded-lg font-semibold border border-slate-700">
+              Store Owner Login
+            </button>
+          </header>
+
+          <main class="flex-1 max-w-3xl mx-auto px-5 py-10 text-center">
+            <span class="inline-block px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 text-xs font-semibold mb-4">
+              WhatsApp Orders • Dynamic UPI QR • Auto GST/PDF Invoices
+            </span>
+            <h2 class="text-3xl sm:text-5xl font-extrabold tracking-tight mb-4">
+              Launch Your Online Store in Minutes
+            </h2>
+            <p class="text-slate-400 text-sm sm:text-base max-w-xl mx-auto mb-8">
+              Complete mobile-first online shop with instant Buy Now, OTP verification, order notification bell, and one-click invoice printing.
+            </p>
+
+            <div class="flex flex-col sm:flex-row gap-3 justify-center mb-12">
+              <button onclick="openSuperAdmin()" class="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold px-6 py-3.5 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20">
+                <i data-lucide="shield-check" class="w-5 h-5"></i>
+                Platform Owner Console
+              </button>
+              <a href="https://wa.me/${PLATFORM_WHATSAPP}?text=${encodeURIComponent('Hi! I want to create an online store website.')}" target="_blank"
+                class="bg-slate-900 hover:bg-slate-800 text-white font-semibold px-6 py-3.5 rounded-xl border border-slate-700 flex items-center justify-center gap-2">
+                <i data-lucide="message-circle" class="w-5 h-5 text-emerald-400"></i>
+                Get Your Store Now
+              </a>
+            </div>
+
+            <div class="text-left">
+              <h3 class="text-lg font-bold mb-1">Simple & Affordable Subscription Plans</h3>
+              <p class="text-xs text-slate-400 mb-4">Free Store Sub-link included • Add Custom Domain (.com / .in) for ₹2,000/year</p>
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                ${PLANS.map(p => `
+                  <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+                    <div class="text-[11px] font-bold text-emerald-400 uppercase mb-1">${p.days} Days</div>
+                    <div class="text-xl font-extrabold text-white">₹${p.price.toLocaleString('en-IN')}</div>
+                    <div class="text-[11px] text-slate-400 mt-1">Full Store Access</div>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          </main>
+        </div>
+      `;
+    }
+
+    function openSuperAdmin() {
+      const pwd = prompt('Enter Super Admin Password (default: admin123):');
+      if (pwd === SUPER_ADMIN_PASS) {
+        state.view = 'superAdmin';
+        render();
+      } else if (pwd !== null) {
+        alert('Incorrect password!');
+      }
+    }
+
+    function promptClientLogin() {
+      const email = prompt('Enter Store Owner Email (Demo: ma6923887@gmail.com):');
+      if (!email) return;
+      const store = db.stores.find(s => s.email.toLowerCase() === email.trim().toLowerCase());
+      if (!store) {
+        alert('Store not found for this email!');
+        return;
+      }
+      state.activeStoreId = store.id;
+      state.view = 'clientAdmin';
+      state.clientTab = 'home';
+      render();
+    }
+
+    // ------------------------------------------
+    // VIEW B: SUPER ADMIN CONSOLE (ONLY YOU SEE PLANS & EXPIRY)
+    // ------------------------------------------
+    function renderSuperAdmin() {
+      const activeCount = db.stores.filter(s => !s.suspended && getRemainingDays(s.expiresAt) > 0).length;
+      const pausedCount = db.stores.length - activeCount;
+
+      return `
+        <div class="min-h-screen bg-slate-100 pb-10">
+          <header class="bg-white border-b border-slate-200 px-4 py-3.5 sticky top-0 z-30 flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div class="w-9 h-9 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center">
+                <i data-lucide="layers" class="w-5 h-5"></i>
+              </div>
+              <div>
+                <h1 class="font-bold text-sm text-slate-900">Super Admin Console</h1>
+                <p class="text-[11px] text-slate-500">Aether AI Creative Studio</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="state.createStoreModal = true; render();" class="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm">
+                <i data-lucide="plus" class="w-4 h-4"></i> Create Client Store
+              </button>
+              <button onclick="state.view = 'landing'; render();" class="p-2 text-slate-500 hover:bg-slate-100 rounded-lg">
+                <i data-lucide="log-out" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </header>
+
+          <div class="max-w-3xl mx-auto px-4 pt-5">
+            <!-- Stats -->
+            <div class="grid grid-cols-3 gap-3 mb-5">
+              <div class="bg-white p-3.5 rounded-2xl border border-slate-200">
+                <div class="text-[11px] font-semibold text-slate-500">TOTAL STORES</div>
+                <div class="text-2xl font-extrabold text-slate-900 mt-1">${db.stores.length}</div>
+              </div>
+              <div class="bg-white p-3.5 rounded-2xl border border-slate-200">
+                <div class="text-[11px] font-semibold text-emerald-600">ACTIVE</div>
+                <div class="text-2xl font-extrabold text-emerald-600 mt-1">${activeCount}</div>
+              </div>
+              <div class="bg-white p-3.5 rounded-2xl border border-slate-200">
+                <div class="text-[11px] font-semibold text-rose-500">EXPIRED / PAUSED</div>
+                <div class="text-2xl font-extrabold text-rose-500 mt-1">${pausedCount}</div>
+              </div>
+            </div>
+
+            <!-- Client Stores List -->
+            <div class="space-y-4">
+              ${db.stores.map(store => {
+                const remDays = getRemainingDays(store.expiresAt);
+                const expFormatted = getISTDateOnly(new Date(store.expiresAt));
+                const storeUrl = `${window.location.origin}${window.location.pathname}#/store/${store.id}`;
+                return `
+                  <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                    <div class="flex items-start justify-between gap-3">
+                      <div>
+                        <div class="flex items-center gap-2 flex-wrap">
+                          <h2 class="font-bold text-base text-slate-900">${store.name}</h2>
+                          <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${store.suspended || remDays === 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}">
+                            ${store.suspended ? 'Suspended' : (remDays > 0 ? `Active • Ends in ${remDays} days` : 'Expired')}
+                          </span>
+                        </div>
+                        <p class="text-xs text-slate-600 mt-1">
+                          Owner: <b>${store.ownerName || 'Client'}</b> • ${store.email}
+                        </p>
+                        <p class="text-xs text-slate-500 mt-0.5">
+                          Plan: <b>₹${store.planPrice} (${store.planDays} Days)</b> • Expires: <b>${expFormatted}</b>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-4">
+                      <select onchange="renewStorePlan('${store.id}', this.value)" class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800">
+                        <option value="">+ Renew / Set Plan...</option>
+                        ${PLANS.map(p => `<option value="${p.days}|${p.price}">${p.label}</option>`).join('')}
+                      </select>
+
+                      <button onclick="openClientDashboard('${store.id}')" class="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2 px-3 rounded-xl flex items-center justify-center gap-1.5">
+                        <i data-lucide="layout-dashboard" class="w-3.5 h-3.5"></i> Manage Store
+                      </button>
+
+                      <button onclick="toggleSuspendStore('${store.id}')" class="col-span-2 sm:col-span-1 border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold py-2 px-3 rounded-xl">
+                        ${store.suspended ? 'Activate Store' : 'Suspend Store'}
+                      </button>
+                    </div>
+
+                    <div class="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                      <span class="text-xs text-blue-600 truncate font-medium">${storeUrl}</span>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <button onclick="copyText('${storeUrl}')" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-lg text-xs font-semibold text-slate-700">
+                          Copy Link
+                        </button>
+                        <button onclick="openLiveStore('${store.id}')" class="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded-lg text-xs font-bold">
+                          Open Website ↗
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          ${state.createStoreModal ? renderCreateStoreModal() : ''}
+        </div>
+      `;
+    }
+
+    function renderCreateStoreModal() {
+      return `
+        <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="font-bold text-lg">Create New Client Store</h3>
+              <button onclick="state.createStoreModal = false; render();" class="p-1 text-slate-400 hover:text-slate-600">
+                <i data-lucide="x" class="w-5 h-5"></i>
+              </button>
+            </div>
+            <form onsubmit="handleCreateStore(event)" class="space-y-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Business / Store Name *</label>
+                <input required id="cs-name" type="text" placeholder="e.g. Bismi Footwear & Bags" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Client / Owner Name *</label>
+                <input required id="cs-owner" type="text" placeholder="e.g. Muhammed Adhil" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Client Email *</label>
+                  <input required id="cs-email" type="email" placeholder="client@gmail.com" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">WhatsApp Number *</label>
+                  <input required id="cs-wa" type="tel" placeholder="9876543210" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">UPI ID (For Payment QR)</label>
+                <input id="cs-upi" type="text" placeholder="merchant@upi" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Subscription Plan (Exact Days) *</label>
+                <select id="cs-plan" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm font-semibold">
+                  ${PLANS.map(p => `<option value="${p.days}|${p.price}">${p.label}</option>`).join('')}
+                </select>
+              </div>
+              <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl text-sm mt-2">
+                Create Live Website Now
+              </button>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function handleCreateStore(e) {
+      e.preventDefault();
+      const name = document.getElementById('cs-name').value.trim();
+      const ownerName = document.getElementById('cs-owner').value.trim();
+      const email = document.getElementById('cs-email').value.trim();
+      const whatsapp = document.getElementById('cs-wa').value.trim();
+      const upiId = document.getElementById('cs-upi').value.trim();
+      const [daysStr, priceStr] = document.getElementById('cs-plan').value.split('|');
+      const days = Number(daysStr);
+      const price = Number(priceStr);
+
+      const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '-' + Math.floor(100 + Math.random() * 900);
+      const now = Date.now();
+
+      db.stores.unshift({
+        id: slug,
+        name,
+        ownerName,
+        email,
+        whatsapp,
+        upiId,
+        logo: '',
+        online: true,
+        suspended: false,
+        planPrice: price,
+        planDays: days,
+        createdAt: now,
+        expiresAt: calculateExpiryDate(days, now), // Strictly 30 days for ₹200
+        shippingCharge: 0,
+        products: [],
+        orders: []
+      });
+
+      saveDB();
+      state.createStoreModal = false;
+      showToast(`Store created! Valid for strictly ${days} days.`);
+      render();
+    }
+
+    function renewStorePlan(storeId, val) {
+      if (!val) return;
+      const [daysStr, priceStr] = val.split('|');
+      const days = Number(daysStr);
+      const price = Number(priceStr);
+      const store = db.stores.find(s => s.id === storeId);
+      if (store) {
+        const base = Math.max(Date.now(), store.expiresAt);
+        store.planDays = days;
+        store.planPrice = price;
+        store.expiresAt = calculateExpiryDate(days, base);
+        store.suspended = false;
+        saveDB();
+        showToast(`Renewed for strictly ${days} days!`);
+        render();
+      }
+    }
+
+    function toggleSuspendStore(storeId) {
+      const store = db.stores.find(s => s.id === storeId);
+      if (store) {
+        store.suspended = !store.suspended;
+        saveDB();
+        render();
+      }
+    }
+
+    function openClientDashboard(storeId) {
+      state.activeStoreId = storeId;
+      state.view = 'clientAdmin';
+      state.clientTab = 'home';
+      render();
+    }
+
+    function openLiveStore(storeId) {
+      state.activeStoreId = storeId;
+      state.view = 'storefront';
+      state.cart = [];
+      window.location.hash = `#/store/${storeId}`;
+      render();
+    }
+
+    // ------------------------------------------
+    // VIEW C: CLIENT STORE OWNER DASHBOARD (SHOOPY STYLE - NO PLAN BANNERS)
+    // ------------------------------------------
+    function renderClientAdmin() {
+      const store = db.stores.find(s => s.id === state.activeStoreId);
+      if (!store) return renderLanding();
+
+      const totalSales = store.orders
+        .filter(o => o.status !== 'Cancelled')
+        .reduce((sum, o) => sum + o.total, 0);
+      const uniqueCustomers = new Set(store.orders.map(o => o.customerPhone)).size;
+      const storeUrl = `${window.location.origin}${window.location.pathname}#/store/${store.id}`;
+
+      return `
+        <div class="min-h-screen bg-slate-100 pb-24 flex flex-col">
+          <!-- TOP HEADER: Store Name + Owner Name + Online Switch (NO Plan/Expiry clutter) -->
+          <header class="bg-slate-900 text-white px-4 py-3.5 sticky top-0 z-30 shadow-md">
+            <div class="max-w-2xl mx-auto flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                ${store.logo
+                  ? `<img src="${store.logo}" class="w-10 h-10 rounded-xl object-cover bg-white shrink-0" />`
+                  : `<div class="w-10 h-10 rounded-xl bg-emerald-500 text-slate-950 font-extrabold flex items-center justify-center text-base shrink-0">${store.name.charAt(0)}</div>`
+                }
+                <div class="min-w-0">
+                  <h1 class="font-bold text-sm sm:text-base truncate leading-tight">${store.name}</h1>
+                  <p class="text-xs text-slate-300 truncate mt-0.5">${store.ownerName || 'Store Owner'}</p>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2 shrink-0">
+                <button onclick="toggleStoreOnline('${store.id}')"
+                  class="px-3 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition-all ${store.online ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40' : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'}">
+                  <span class="w-2 h-2 rounded-full ${store.online ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}"></span>
+                  ${store.online ? 'Online' : 'Offline'}
+                </button>
+                <button onclick="state.view = 'landing'; render();" title="Exit" class="p-2 text-slate-400 hover:text-white">
+                  <i data-lucide="log-out" class="w-4 h-4"></i>
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <!-- MAIN CONTENT AREA -->
+          <main class="flex-1 max-w-2xl mx-auto w-full px-4 pt-4">
+            ${state.clientTab === 'home' ? `
+              <!-- Store Link Card -->
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm mb-4">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="text-[11px] font-bold text-slate-400 uppercase">Your Live Customer Website</div>
+                    <a href="#/store/${store.id}" onclick="openLiveStore('${store.id}')" class="text-xs sm:text-sm font-semibold text-blue-600 truncate block mt-0.5">
+                      ${storeUrl}
+                    </a>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button onclick="copyText('${storeUrl}')" class="p-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-700" title="Copy Link">
+                      <i data-lucide="copy" class="w-4 h-4"></i>
+                    </button>
+                    <a href="https://wa.me/?text=${encodeURIComponent('Visit our online store: ' + storeUrl)}" target="_blank" class="p-2.5 bg-emerald-500 text-white rounded-xl" title="Share on WhatsApp">
+                      <i data-lucide="share-2" class="w-4 h-4"></i>
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 4 Clean Metric Cards (Exact requested layout) -->
+              <div class="grid grid-cols-2 gap-3 mb-4">
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                  <div class="text-xs font-medium text-slate-500">Total Sales</div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-1">₹${totalSales.toLocaleString('en-IN')}</div>
+                </div>
+                <div onclick="state.clientTab='orders'; render();" class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer">
+                  <div class="text-xs font-medium text-slate-500">Total Orders</div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-1">${store.orders.length}</div>
+                </div>
+                <div class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+                  <div class="text-xs font-medium text-slate-500">Customers</div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-1">${uniqueCustomers}</div>
+                </div>
+                <div onclick="state.clientTab='catalogue'; render();" class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer">
+                  <div class="text-xs font-medium text-slate-500">Products</div>
+                  <div class="text-2xl font-extrabold text-slate-900 mt-1">${store.products.length}</div>
+                </div>
+              </div>
+
+              <!-- Quick Actions -->
+              <div class="grid grid-cols-2 gap-3 mb-4">
+                <button onclick="openProductModal(null)" class="bg-indigo-600 hover:bg-indigo-700 text-white p-4 rounded-2xl text-left shadow-sm">
+                  <i data-lucide="plus-circle" class="w-6 h-6 mb-2"></i>
+                  <div class="font-bold text-sm">Add New Product</div>
+                  <div class="text-[11px] text-indigo-200">Upload photo & price</div>
+                </button>
+                <button onclick="state.clientTab='menu'; render();" class="bg-white hover:bg-slate-50 text-slate-900 p-4 rounded-2xl border border-slate-200 text-left shadow-sm">
+                  <i data-lucide="qr-code" class="w-6 h-6 text-emerald-600 mb-2"></i>
+                  <div class="font-bold text-sm">Branding & UPI QR</div>
+                  <div class="text-[11px] text-slate-500">Logo, Name & Payment</div>
+                </button>
+              </div>
+
+              <!-- Recent Orders Preview -->
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <div class="flex items-center justify-between mb-3">
+                  <h3 class="font-bold text-sm text-slate-900">Recent Orders</h3>
+                  <button onclick="state.clientTab='orders'; render();" class="text-xs font-bold text-indigo-600">View All →</button>
+                </div>
+                ${store.orders.length === 0
+                  ? `<p class="text-xs text-slate-400 py-4 text-center">No orders yet. Share your store link to start receiving orders!</p>`
+                  : store.orders.slice(0, 3).map(o => renderOrderCard(store, o)).join('')
+                }
+              </div>
+            ` : ''}
+
+            ${state.clientTab === 'orders' ? renderOrdersTab(store) : ''}
+            ${state.clientTab === 'catalogue' ? renderCatalogueTab(store) : ''}
+            ${state.clientTab === 'invoice' ? renderInvoiceTab(store) : ''}
+            ${state.clientTab === 'menu' ? renderMenuTab(store) : ''}
+          </main>
+
+          <!-- SHOOPY-STYLE BOTTOM NAVIGATION BAR -->
+          <nav class="fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 z-30">
+            <div class="max-w-2xl mx-auto grid grid-cols-5 py-2">
+              ${[
+                { id: 'home', icon: 'home', label: 'Home' },
+                { id: 'orders', icon: 'shopping-bag', label: 'Orders' },
+                { id: 'catalogue', icon: 'box', label: 'Catalogue' },
+                { id: 'invoice', icon: 'file-text', label: 'Invoice' },
+                { id: 'menu', icon: 'settings', label: 'Menu' }
+              ].map(tab => `
+                <button onclick="state.clientTab='${tab.id}'; render();"
+                  class="flex flex-col items-center justify-center gap-1 py-1 ${state.clientTab === tab.id ? 'text-indigo-600 font-bold' : 'text-slate-500 font-medium'}">
+                  <i data-lucide="${tab.icon}" class="w-5 h-5"></i>
+                  <span class="text-[11px]">${tab.label}</span>
+                </button>
+              `).join('')}
+            </div>
+          </nav>
+
+          ${state.productModal ? renderProductModal(store) : ''}
+          ${state.selectedInvoice ? renderInvoiceDetailModal(store, state.selectedInvoice) : ''}
+        </div>
+      `;
+    }
+
+    function toggleStoreOnline(storeId) {
+      const store = db.stores.find(s => s.id === storeId);
+      if (store) {
+        store.online = !store.online;
+        saveDB();
+        showToast(store.online ? 'Store is now ONLINE' : 'Store is now OFFLINE');
+        render();
+      }
+    }
+
+    // ORDERS TAB
+    function renderOrdersTab(store) {
+      const filters = ['All', 'New', 'Confirmed', 'Shipped', 'Delivered'];
+      const filtered = state.orderFilter === 'All'
+        ? store.orders
+        : store.orders.filter(o => o.status === state.orderFilter);
+
+      return `
+        <div>
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="font-bold text-lg text-slate-900">Orders (${store.orders.length})</h2>
+            <button onclick="playOrderSound(); showToast('Order bell sound tested!');" class="text-xs bg-slate-200 px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+              <i data-lucide="volume-2" class="w-3.5 h-3.5"></i> Test Sound
+            </button>
+          </div>
+          <div class="flex gap-2 overflow-x-auto no-scrollbar pb-3">
+            ${filters.map(f => `
+              <button onclick="state.orderFilter='${f}'; render();"
+                class="px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 ${state.orderFilter === f ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 border border-slate-200'}">
+                ${f}
+              </button>
+            `).join('')}
+          </div>
+          <div class="space-y-3">
+            ${filtered.length === 0
+              ? `<div class="bg-white rounded-2xl p-8 text-center text-xs text-slate-400 border border-slate-200">No orders in this category.</div>`
+              : filtered.map(o => renderOrderCard(store, o)).join('')
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function renderOrderCard(store, o) {
+      const nextStatus = o.status === 'New' ? 'Confirmed' : (o.status === 'Confirmed' ? 'Shipped' : (o.status === 'Shipped' ? 'Delivered' : null));
+      return `
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm mb-3">
+          <div class="flex items-center justify-between text-xs mb-2">
+            <span class="font-extrabold text-slate-900">${o.id}</span>
+            <span class="text-slate-400">${o.dateTime}</span>
+          </div>
+          <div class="flex items-center justify-between mb-2">
+            <div>
+              <div class="font-bold text-sm text-slate-900">${o.customerName}</div>
+              <div class="text-xs text-slate-500">${o.customerPhone} • ${o.customerAddress}</div>
+            </div>
+            <div class="text-right">
+              <div class="font-extrabold text-base text-slate-900">₹${o.total}</div>
+              <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${o.paymentMethod}</span>
+            </div>
+          </div>
+          <div class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl mb-3">
+            ${o.items.map(i => `<div>• ${i.name} × ${i.qty} (₹${i.price * i.qty})</div>`).join('')}
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-2.5 py-1 rounded-lg text-xs font-bold ${o.status === 'Delivered' ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}">
+              ${o.status}
+            </span>
+            <div class="flex items-center gap-2">
+              <button onclick="state.selectedInvoice='${o.id}'; render();" class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-bold text-slate-700">
+                Invoice
+              </button>
+              ${nextStatus ? `
+                <button onclick="updateOrderStatus('${store.id}', '${o.id}', '${nextStatus}')" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold">
+                  ✓ Mark ${nextStatus}
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function updateOrderStatus(storeId, orderId, status) {
+      const store = db.stores.find(s => s.id === storeId);
+      const order = store?.orders.find(o => o.id === orderId);
+      if (order) {
+        order.status = status;
+        saveDB();
+        showToast(`Order ${orderId} marked as ${status}`);
+        render();
+      }
+    }
+
+    // CATALOGUE TAB
+    function renderCatalogueTab(store) {
+      return `
+        <div>
+          <div class="flex items-center justify-between mb-4">
+            <h2 class="font-bold text-lg text-slate-900">Catalogue (${store.products.length})</h2>
+            <button onclick="openProductModal(null)" class="bg-indigo-600 text-white text-xs font-bold px-3.5 py-2 rounded-xl flex items-center gap-1">
+              <i data-lucide="plus" class="w-4 h-4"></i> Add Product
+            </button>
+          </div>
+          <div class="space-y-3">
+            ${store.products.map(p => {
+              const disc = p.mrp > p.price ? Math.round(((p.mrp - p.price) / p.mrp) * 100) : 0;
+              return `
+                <div class="bg-white rounded-2xl p-3.5 border border-slate-200 flex gap-3 items-center shadow-sm">
+                  <img src="${p.image || 'https://via.placeholder.com/100'}" class="w-16 h-16 rounded-xl object-cover bg-slate-100 shrink-0" />
+                  <div class="flex-1 min-w-0">
+                    <div class="text-[10px] font-bold text-indigo-600 uppercase">${p.category}</div>
+                    <h3 class="font-bold text-sm text-slate-900 truncate">${p.name}</h3>
+                    <div class="flex items-center gap-2 mt-0.5">
+                      <span class="font-extrabold text-sm text-slate-900">₹${p.price}</span>
+                      ${p.mrp > p.price ? `<span class="text-xs text-slate-400 line-through">₹${p.mrp}</span>` : ''}
+                      ${disc > 0 ? `<span class="text-[10px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">${disc}% OFF</span>` : ''}
+                    </div>
+                    <div class="text-[11px] text-slate-500 mt-0.5">Stock: ${p.stock}</div>
+                  </div>
+                  <div class="flex flex-col gap-1.5 shrink-0">
+                    <button onclick="openProductModal('${p.id}')" class="px-2.5 py-1 bg-slate-100 rounded-lg text-xs font-semibold">Edit</button>
+                    <button onclick="deleteProduct('${store.id}', '${p.id}')" class="px-2.5 py-1 bg-rose-50 text-rose-600 rounded-lg text-xs font-semibold">Delete</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function openProductModal(prodId) {
+      const store = db.stores.find(s => s.id === state.activeStoreId);
+      state.editingProduct = prodId ? store.products.find(p => p.id === prodId) : null;
+      state.productModal = true;
+      render();
+    }
+
+    function renderProductModal(store) {
+      const p = state.editingProduct || { name: '', mrp: '', price: '', stock: 10, category: 'General', image: '' };
+      return `
+        <div class="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
+          <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="font-bold text-lg">${state.editingProduct ? 'Edit Product' : 'Add Product'}</h3>
+              <button onclick="state.productModal=false; render();" class="p-1 text-slate-400"><i data-lucide="x" class="w-5 h-5"></i></button>
+            </div>
+            <form onsubmit="saveProduct(event, '${store.id}')" class="space-y-3">
+              <div>
+                <label class="block text-xs font-bold mb-1">Product Name *</label>
+                <input required id="p-name" value="${p.name}" type="text" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div class="grid grid-cols-3 gap-2">
+                <div>
+                  <label class="block text-xs font-bold mb-1">MRP (₹) *</label>
+                  <input required id="p-mrp" value="${p.mrp}" type="number" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold mb-1">Offer Price *</label>
+                  <input required id="p-price" value="${p.price}" type="number" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold mb-1">Stock *</label>
+                  <input required id="p-stock" value="${p.stock}" type="number" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-bold mb-1">Category *</label>
+                <input required id="p-cat" value="${p.category}" type="text" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold mb-1">Product Image URL or Upload</label>
+                <input id="p-img-url" value="${p.image}" type="text" placeholder="https://..." class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm mb-2" />
+                <input type="file" accept="image/*" onchange="handleImageUpload(event)" class="text-xs" />
+              </div>
+              <button type="submit" class="w-full bg-slate-900 text-white font-bold py-3 rounded-xl text-sm">Save Product</button>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function handleImageUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        document.getElementById('p-img-url').value = reader.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function saveProduct(e, storeId) {
+      e.preventDefault();
+      const store = db.stores.find(s => s.id === storeId);
+      const prodData = {
+        id: state.editingProduct ? state.editingProduct.id : 'prod-' + Date.now(),
+        name: document.getElementById('p-name').value.trim(),
+        mrp: Number(document.getElementById('p-mrp').value),
+        price: Number(document.getElementById('p-price').value),
+        stock: Number(document.getElementById('p-stock').value),
+        category: document.getElementById('p-cat').value.trim(),
+        image: document.getElementById('p-img-url').value.trim(),
+        online: true
+      };
+      if (state.editingProduct) {
+        const idx = store.products.findIndex(p => p.id === state.editingProduct.id);
+        store.products[idx] = prodData;
+      } else {
+        store.products.unshift(prodData);
+      }
+      saveDB();
+      state.productModal = false;
+      showToast('Product saved!');
+      render();
+    }
+
+    function deleteProduct(storeId, prodId) {
+      if (!confirm('Delete this product?')) return;
+      const store = db.stores.find(s => s.id === storeId);
+      store.products = store.products.filter(p => p.id !== prodId);
+      saveDB();
+      render();
+    }
+
+    // INVOICE TAB (PRINT, SHARE & SAVE TO FILE)
+    function renderInvoiceTab(store) {
+      return `
+        <div>
+          <h2 class="font-bold text-lg text-slate-900 mb-3">Invoices (${store.orders.length})</h2>
+          ${store.orders.length === 0
+            ? `<div class="bg-white p-8 rounded-2xl text-center text-xs text-slate-400 border border-slate-200">No invoices generated yet.</div>`
+            : store.orders.map(o => `
+              <div class="bg-white rounded-2xl p-4 border border-slate-200 mb-3 flex items-center justify-between shadow-sm">
+                <div>
+                  <div class="font-extrabold text-sm text-slate-900">${o.invoiceId} <span class="text-xs font-normal text-slate-400">(${o.id})</span></div>
+                  <div class="text-xs font-semibold text-slate-700 mt-0.5">${o.customerName} • ₹${o.total}</div>
+                  <div class="text-[11px] text-slate-400">${o.dateTime}</div>
+                </div>
+                <button onclick="state.selectedInvoice='${o.id}'; render();" class="px-3.5 py-2 bg-slate-900 text-white rounded-xl text-xs font-bold flex items-center gap-1.5">
+                  <i data-lucide="printer" class="w-3.5 h-3.5"></i> View / Print
+                </button>
+              </div>
+            `).join('')
+          }
+        </div>
+      `;
+    }
+
+    function renderInvoiceDetailModal(store, orderId) {
+      const o = store.orders.find(ord => ord.id === orderId);
+      if (!o) return '';
+      const waMsg = `Invoice ${o.invoiceId} from ${store.name}\nDate: ${o.dateTime}\nCustomer: ${o.customerName}\nTotal: ₹${o.total}\nStatus: ${o.status}`;
+      return `
+        <div class="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div class="flex items-center justify-between mb-3 no-print">
+              <span class="text-xs font-bold text-slate-400 uppercase">Tax / Retail Invoice</span>
+              <button onclick="state.selectedInvoice=null; render();" class="p-1 text-slate-500"><i data-lucide="x" class="w-5 h-5"></i></button>
+            </div>
+
+            <div id="printable-invoice" class="border border-slate-200 rounded-xl p-4 bg-white">
+              <div class="flex justify-between items-start border-b border-slate-200 pb-3 mb-3">
+                <div>
+                  <h3 class="font-extrabold text-base text-slate-900">${store.name}</h3>
+                  <p class="text-xs text-slate-500">WhatsApp: +91 ${store.whatsapp}</p>
+                </div>
+                <div class="text-right">
+                  <div class="font-extrabold text-sm text-indigo-600">${o.invoiceId}</div>
+                  <div class="text-[11px] text-slate-500">${o.dateTime}</div>
+                </div>
+              </div>
+
+              <div class="mb-3 text-xs">
+                <div class="text-slate-400 font-bold uppercase text-[10px]">Billed To</div>
+                <div class="font-bold text-slate-900 text-sm">${o.customerName}</div>
+                <div class="text-slate-600">${o.customerPhone}</div>
+                <div class="text-slate-600">${o.customerAddress}</div>
+              </div>
+
+              <table class="w-full text-xs border-t border-b border-slate-200 my-3">
+                <thead>
+                  <tr class="text-left text-slate-400 border-b border-slate-100">
+                    <th class="py-2">Item</th>
+                    <th class="py-2 text-center">Qty</th>
+                    <th class="py-2 text-right">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${o.items.map(i => `
+                    <tr class="border-b border-slate-50">
+                      <td class="py-2 font-medium text-slate-800">${i.name}</td>
+                      <td class="py-2 text-center">${i.qty}</td>
+                      <td class="py-2 text-right font-semibold">₹${i.price * i.qty}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+
+              <div class="flex justify-between items-center font-extrabold text-base text-slate-900 pt-1">
+                <span>Grand Total (${o.paymentMethod})</span>
+                <span>₹${o.total}</span>
+              </div>
+            </div>
+
+            <!-- Print, Save File & WhatsApp Share Buttons -->
+            <div class="grid grid-cols-3 gap-2 mt-4 no-print">
+              <button onclick="window.print()" class="bg-slate-900 text-white py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1">
+                <i data-lucide="printer" class="w-3.5 h-3.5"></i> Print
+              </button>
+              <button onclick="downloadInvoiceFile('${store.id}', '${o.id}')" class="bg-indigo-600 text-white py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i> Save File
+              </button>
+              <a href="https://wa.me/91${o.customerPhone.replace(/\D/g,'')}?text=${encodeURIComponent(waMsg)}" target="_blank"
+                class="bg-emerald-600 text-white py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1">
+                <i data-lucide="share-2" class="w-3.5 h-3.5"></i> Share
+              </a>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function downloadInvoiceFile(storeId, orderId) {
+      const content = document.getElementById('printable-invoice').innerHTML;
+      const html = `<html><head><title>Invoice ${orderId}</title><script src="https://cdn.tailwindcss.com"><\/script></head><body class="p-8">${content}</body></html>`;
+      const blob = new Blob([html], { type: 'text/html' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `Invoice-${orderId}.html`;
+      a.click();
+      showToast('Invoice saved to device!');
+    }
+
+    // MENU / STORE SETTINGS TAB
+    function renderMenuTab(store) {
+      return `
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm">
+          <h2 class="font-bold text-base text-slate-900 mb-3">Store Settings & Branding</h2>
+          <form onsubmit="saveStoreSettings(event, '${store.id}')" class="space-y-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Store Name</label>
+              <input id="st-name" value="${store.name}" required class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Owner Name</label>
+              <input id="st-owner" value="${store.ownerName || ''}" required class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">WhatsApp Order Number</label>
+                <input id="st-wa" value="${store.whatsapp}" required class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">UPI ID (Auto QR)</label>
+                <input id="st-upi" value="${store.upiId || ''}" placeholder="name@upi" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <button type="submit" class="w-full bg-slate-900 text-white font-bold py-3 rounded-xl text-sm">Save Store Settings</button>
+          </form>
+        </div>
+      `;
+    }
+
+    function saveStoreSettings(e, storeId) {
+      e.preventDefault();
+      const store = db.stores.find(s => s.id === storeId);
+      store.name = document.getElementById('st-name').value.trim();
+      store.ownerName = document.getElementById('st-owner').value.trim();
+      store.whatsapp = document.getElementById('st-wa').value.trim();
+      store.upiId = document.getElementById('st-upi').value.trim();
+      saveDB();
+      showToast('Store settings updated!');
+      render();
+    }
+
+    // ------------------------------------------
+    // VIEW D: PUBLIC CUSTOMER STOREFRONT (BUY NOW TOP + CART BOTTOM + OTP + SOUND)
+    // ------------------------------------------
+    function renderStorefront() {
+      const store = db.stores.find(s => s.id === state.activeStoreId);
+      if (!store) return renderLanding();
+
+      const remDays = getRemainingDays(store.expiresAt);
+      if (!store.online || store.suspended || remDays === 0) {
+        return `
+          <div class="min-h-screen flex items-center justify-center p-6 bg-slate-50 text-center">
+            <div class="bg-white p-8 rounded-3xl border border-slate-200 max-w-sm w-full shadow-sm">
+              <div class="w-14 h-14 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-4">
+                <i data-lucide="store" class="w-7 h-7"></i>
+              </div>
+              <h1 class="font-extrabold text-lg text-slate-900">${store.name} is Currently Offline</h1>
+              <p class="text-xs text-slate-500 mt-2">The store owner is temporarily not accepting online orders. Please check back soon.</p>
+            </div>
+          </div>
+        `;
+      }
+
+      const categories = ['All', ...new Set(store.products.map(p => p.category))];
+      const filteredProducts = store.products.filter(p => {
+        const matchCat = state.selectedCategory === 'All' || p.category === state.selectedCategory;
+        const matchSearch = p.name.toLowerCase().includes(state.searchQuery.toLowerCase());
+        return p.online && matchCat && matchSearch;
+      });
+
+      const cartCount = state.cart.reduce((sum, i) => sum + i.qty, 0);
+      const cartTotal = state.cart.reduce((sum, i) => sum + i.price * i.qty, 0);
+
+      return `
+        <div class="min-h-screen bg-slate-50 pb-24">
+          <!-- Storefront Header -->
+          <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+            <div class="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-9 h-9 rounded-xl bg-slate-900 text-white font-extrabold flex items-center justify-center text-sm shrink-0">
+                  ${store.name.charAt(0)}
+                </div>
+                <div class="min-w-0">
+                  <h1 class="font-extrabold text-sm sm:text-base text-slate-900 truncate">${store.name}</h1>
+                  <div class="flex items-center gap-1 text-[11px] text-emerald-600 font-semibold">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span> Open Now
+                  </div>
+                </div>
+              </div>
+
+              <button onclick="openCheckout()" class="bg-slate-900 text-white px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 shrink-0">
+                <i data-lucide="shopping-cart" class="w-4 h-4"></i>
+                <span>Cart (${cartCount})</span>
+              </button>
+            </div>
+
+            <!-- Search & Categories -->
+            <div class="max-w-3xl mx-auto px-4 pb-3">
+              <input type="text" value="${state.searchQuery}" oninput="state.searchQuery=this.value; render();"
+                placeholder="Search products in ${store.name}..."
+                class="w-full bg-slate-100 rounded-xl px-3.5 py-2 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-slate-900 mb-2.5" />
+              <div class="flex gap-2 overflow-x-auto no-scrollbar">
+                ${categories.map(c => `
+                  <button onclick="state.selectedCategory='${c}'; render();"
+                    class="px-3.5 py-1 rounded-full text-xs font-bold shrink-0 ${state.selectedCategory === c ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-600'}">
+                    ${c}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          </header>
+
+          <!-- Product Grid -->
+          <main class="max-w-3xl mx-auto px-4 pt-4">
+            ${filteredProducts.length === 0
+              ? `<div class="bg-white rounded-2xl p-10 text-center text-xs text-slate-400 border border-slate-200">No products available right now.</div>`
+              : `<div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  ${filteredProducts.map(p => {
+                    const disc = p.mrp > p.price ? Math.round(((p.mrp - p.price) / p.mrp) * 100) : 0;
+                    const inCart = state.cart.find(c => c.id === p.id);
+                    return `
+                      <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden flex flex-col shadow-sm">
+                        <div class="relative aspect-square bg-slate-100">
+                          <img src="${p.image || 'https://via.placeholder.com/300'}" class="w-full h-full object-cover" />
+                          ${disc > 0 ? `<span class="absolute top-2 left-2 bg-emerald-600 text-white text-[10px] font-extrabold px-2 py-0.5 rounded-md">${disc}% OFF</span>` : ''}
+                        </div>
+                        <div class="p-3 flex-1 flex flex-col">
+                          <div class="text-[10px] font-semibold text-slate-400 uppercase">${p.category}</div>
+                          <h2 class="font-bold text-xs sm:text-sm text-slate-900 line-clamp-2 mt-0.5">${p.name}</h2>
+                          <div class="flex items-baseline gap-1.5 mt-1.5 mb-3">
+                            <span class="font-extrabold text-sm sm:text-base text-slate-900">₹${p.price}</span>
+                            ${p.mrp > p.price ? `<span class="text-[11px] text-slate-400 line-through">₹${p.mrp}</span>` : ''}
+                          </div>
+
+                          <!-- STACKED BUTTONS: TOP = BUY NOW, BOTTOM = ADD TO CART -->
+                          <div class="mt-auto space-y-1.5">
+                            <button onclick="buyNowItem('${store.id}', '${p.id}')"
+                              class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 rounded-xl text-xs shadow-sm">
+                              Buy Now
+                            </button>
+
+                            ${inCart
+                              ? `<div class="w-full flex items-center justify-between border border-slate-900 rounded-xl px-2 py-1 text-xs font-bold">
+                                  <button onclick="changeQty('${p.id}', -1)" class="px-2 text-base">−</button>
+                                  <span>${inCart.qty} in Cart</span>
+                                  <button onclick="changeQty('${p.id}', 1)" class="px-2 text-base">+</button>
+                                </div>`
+                              : `<button onclick="addToCart('${store.id}', '${p.id}')"
+                                  class="w-full bg-white hover:bg-slate-50 text-slate-900 border border-slate-300 font-bold py-2 rounded-xl text-xs">
+                                  Add to Cart
+                                </button>`
+                            }
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>`
+            }
+          </main>
+
+          <!-- Floating Bottom Cart Bar -->
+          ${cartCount > 0 ? `
+            <div class="fixed bottom-4 inset-x-4 max-w-3xl mx-auto z-30">
+              <button onclick="openCheckout()" class="w-full bg-slate-900 text-white px-5 py-3.5 rounded-2xl shadow-xl flex items-center justify-between font-bold text-sm">
+                <span>${cartCount} Item${cartCount > 1 ? 's' : ''} • ₹${cartTotal}</span>
+                <span class="flex items-center gap-1 text-emerald-400">Proceed to Checkout <i data-lucide="arrow-right" class="w-4 h-4"></i></span>
+              </button>
+            </div>
+          ` : ''}
+
+          ${state.checkoutModal ? renderCheckoutModal(store, cartTotal) : ''}
+          ${state.orderSuccessData ? renderOrderSuccessModal(store, state.orderSuccessData) : ''}
+        </div>
+      `;
+    }
+
+    function addToCart(storeId, prodId) {
+      const store = db.stores.find(s => s.id === storeId);
+      const prod = store.products.find(p => p.id === prodId);
+      const existing = state.cart.find(c => c.id === prodId);
+      if (existing) {
+        existing.qty += 1;
+      } else {
+        state.cart.push({ id: prod.id, name: prod.name, price: prod.price, qty: 1 });
+      }
+      showToast('Added to cart');
+      render();
+    }
+
+    function changeQty(prodId, delta) {
+      const item = state.cart.find(c => c.id === prodId);
+      if (!item) return;
+      item.qty += delta;
+      if (item.qty <= 0) {
+        state.cart = state.cart.filter(c => c.id !== prodId);
+      }
+      render();
+    }
+
+    // Direct Buy Now -> Immediately opens Checkout with that product
+    function buyNowItem(storeId, prodId) {
+      const store = db.stores.find(s => s.id === storeId);
+      const prod = store.products.find(p => p.id === prodId);
+      state.cart = [{ id: prod.id, name: prod.name, price: prod.price, qty: 1 }];
+      openCheckout();
+    }
+
+    function openCheckout() {
+      if (state.cart.length === 0) {
+        showToast('Your cart is empty!');
+        return;
+      }
+      state.checkoutModal = true;
+      state.otpStep = false;
+      render();
+    }
+
+    function renderCheckoutModal(store, total) {
+      const upiLink = store.upiId ? `upi://pay?pa=${encodeURIComponent(store.upiId)}&pn=${encodeURIComponent(store.name)}&am=${total}&cu=INR` : '';
+      const qrImg = upiLink ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiLink)}` : '';
+
+      return `
+        <div class="fixed inset-0 bg-black/70 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div class="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div class="flex items-center justify-between mb-4">
+              <h3 class="font-extrabold text-lg">Checkout (₹${total})</h3>
+              <button onclick="state.checkoutModal=false; render();" class="p-1 text-slate-400"><i data-lucide="x" class="w-5 h-5"></i></button>
+            </div>
+
+            ${!state.otpStep ? `
+              <form onsubmit="requestMobileOtp(event)" class="space-y-3">
+                <div>
+                  <label class="block text-xs font-bold mb-1">Full Name *</label>
+                  <input required id="co-name" value="${state.checkoutForm.name}" type="text" placeholder="Enter your name" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold mb-1">10-Digit Mobile Number (OTP Verification) *</label>
+                  <input required id="co-phone" value="${state.checkoutForm.phone}" type="tel" pattern="[0-9]{10}" maxlength="10" placeholder="e.g. 9876543210" class="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold mb-1">Delivery Address *</label>
+                  <textarea required id="co-addr" rows="2" placeholder="House/Shop name, Place, Pincode" class="w-full border border-slate-300 rounded-xl px-3 py-2 text-sm">${state.checkoutForm.address}</textarea>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold mb-1">Payment Method</label>
+                  <div class="grid grid-cols-2 gap-2">
+                    <button type="button" onclick="state.checkoutForm.payment='UPI'; render();"
+                      class="py-2.5 rounded-xl text-xs font-bold border ${state.checkoutForm.payment === 'UPI' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">
+                      UPI QR Payment
+                    </button>
+                    <button type="button" onclick="state.checkoutForm.payment='COD'; render();"
+                      class="py-2.5 rounded-xl text-xs font-bold border ${state.checkoutForm.payment === 'COD' ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-700 border-slate-300'}">
+                      Cash on Delivery
+                    </button>
+                  </div>
+                </div>
+
+                ${state.checkoutForm.payment === 'UPI' && qrImg ? `
+                  <div class="bg-slate-50 border border-slate-200 rounded-2xl p-3 text-center">
+                    <img src="${qrImg}" class="w-36 h-36 mx-auto rounded-lg" />
+                    <p class="text-[11px] font-bold text-slate-700 mt-1.5">Scan & Pay ₹${total} to ${store.upiId}</p>
+                  </div>
+                ` : ''}
+
+                <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl text-sm">
+                  Send OTP & Verify Order →
+                </button>
+              </form>
+            ` : `
+              <!-- OTP VERIFICATION STEP -->
+              <div class="text-center py-2">
+                <div class="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-3">
+                  <i data-lucide="smartphone" class="w-6 h-6"></i>
+                </div>
+                <h4 class="font-bold text-base">Verify Mobile Number</h4>
+                <p class="text-xs text-slate-500 mt-1">OTP sent to <b>+91 ${state.checkoutForm.phone}</b></p>
+                <div class="mt-2 inline-block bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold px-3 py-1 rounded-lg">
+                  Demo OTP Code: ${state.generatedOtp}
+                </div>
+
+                <form onsubmit="verifyOtpAndPlaceOrder(event, '${store.id}', ${total})" class="mt-4 space-y-3">
+                  <input required id="co-otp-input" type="text" maxlength="4" placeholder="Enter 4-digit OTP"
+                    class="w-full text-center tracking-[0.5em] font-extrabold text-xl border border-slate-300 rounded-xl py-3" />
+                  <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl text-sm">
+                    ✓ Confirm Order (₹${total})
+                  </button>
+                  <button type="button" onclick="state.otpStep=false; render();" class="text-xs text-slate-500 underline">
+                    Change Phone Number
+                  </button>
+                </form>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function requestMobileOtp(e) {
+      e.preventDefault();
+      state.checkoutForm.name = document.getElementById('co-name').value.trim();
+      state.checkoutForm.phone = document.getElementById('co-phone').value.trim();
+      state.checkoutForm.address = document.getElementById('co-addr').value.trim();
+      state.generatedOtp = String(Math.floor(1000 + Math.random() * 9000));
+      state.otpStep = true;
+      showToast(`OTP Sent: ${state.generatedOtp}`);
+      render();
+    }
+
+    function verifyOtpAndPlaceOrder(e, storeId, total) {
+      e.preventDefault();
+      const entered = document.getElementById('co-otp-input').value.trim();
+      if (entered !== state.generatedOtp) {
+        alert('Invalid OTP! Please enter the 4-digit OTP shown on screen.');
+        return;
+      }
+
+      const store = db.stores.find(s => s.id === storeId);
+      const orderNum = String(store.orders.length + 1).padStart(4, '0');
+      const newOrder = {
+        id: `ORD-${orderNum}`,
+        invoiceId: `INV-${orderNum}`,
+        dateTime: getISTDateTime(new Date()), // Auto real-time IST date & time
+        customerName: state.checkoutForm.name,
+        customerPhone: state.checkoutForm.phone,
+        customerAddress: state.checkoutForm.address,
+        paymentMethod: state.checkoutForm.payment,
+        items: [...state.cart],
+        total: total,
+        status: 'New'
+      };
+
+      store.orders.unshift(newOrder);
+      saveDB();
+
+      // Play Shoopy-like Order Bell Sound!
+      playOrderSound();
+
+      state.cart = [];
+      state.checkoutModal = false;
+      state.otpStep = false;
+      state.orderSuccessData = newOrder;
+      render();
+    }
+
+    function renderOrderSuccessModal(store, order) {
+      const itemsText = order.items.map(i => `${i.name} x${i.qty} = ₹${i.price * i.qty}`).join('\n');
+      const waText = `*New Order (${order.id})*\nStore: ${store.name}\nDate: ${order.dateTime}\nCustomer: ${order.customerName}\nPhone: ${order.customerPhone}\nAddress: ${order.customerAddress}\n\n*Items:*\n${itemsText}\n\n*Total: ₹${order.total}* (${order.paymentMethod})`;
+
+      return `
+        <div class="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
+          <div class="bg-white rounded-3xl max-w-sm w-full p-6 text-center shadow-2xl">
+            <div class="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto mb-4">
+              <i data-lucide="check-circle-2" class="w-9 h-9"></i>
+            </div>
+            <h3 class="font-extrabold text-xl text-slate-900">Order Confirmed!</h3>
+            <p class="text-xs text-slate-500 mt-1">Order ID: <b>${order.id}</b> • ${order.dateTime}</p>
+            <div class="bg-slate-50 rounded-2xl p-3 my-4 text-xs text-left">
+              <div><b>Amount:</b> ₹${order.total} (${order.paymentMethod})</div>
+              <div class="mt-1"><b>Delivery to:</b> ${order.customerName}, ${order.customerAddress}</div>
+            </div>
+            <a href="https://wa.me/91${store.whatsapp.replace(/\D/g,'')}?text=${encodeURIComponent(waText)}" target="_blank"
+              class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3 rounded-xl text-xs flex items-center justify-center gap-2 mb-2">
+              <i data-lucide="message-circle" class="w-4 h-4"></i> Send Order on WhatsApp
+            </a>
+            <button onclick="state.orderSuccessData=null; render();" class="w-full bg-slate-100 text-slate-700 font-bold py-2.5 rounded-xl text-xs">
+              Continue Shopping
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function copyText(txt) {
+      navigator.clipboard.writeText(txt);
+      showToast('Link copied to clipboard!');
+    }
+
+    // Initial Render
+    render();
+  </script>
+</body>
+</html>
